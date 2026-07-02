@@ -2,15 +2,15 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/gorilla/websocket"
-	zero "github.com/wdvxdr1123/ZeroBot"
-	"github.com/wdvxdr1123/ZeroBot/message"
 	"log"
 	"strconv"
 	"strings"
+
+	zero "github.com/wdvxdr1123/ZeroBot"
+	"github.com/wdvxdr1123/ZeroBot/message"
 )
 
-func MakeSendCoreMessage(ctx *zero.Ctx) []byte {
+func MakeSendCoreMessage(ctx *zero.Ctx) ([]byte, error) {
 	MessageReport := MessageReceive{
 		Bot_id:      "zerobot",
 		Bot_self_id: ctx.GetLoginInfo().Get("user_id").Raw,
@@ -28,25 +28,26 @@ func MakeSendCoreMessage(ctx *zero.Ctx) []byte {
 	}
 	marshal, err := json.Marshal(MessageReport)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return marshal
+	return marshal, nil
 }
 
-func ReadAndSendMessage(conn *websocket.Conn) {
+func ReadAndSendMessage(coreClient *CoreClient) {
 	for {
-	ReReadWs:
-		_, p, err := conn.ReadMessage()
+		p, err := coreClient.ReadMessage()
 		if err != nil {
-			ReConnectCore()
-			conn = <-ConnChan
-			ConnChan <- conn
-			goto ReReadWs
+			log.Println(err.Error())
+			continue
 		}
 		messageStruct, err := ParseCoreMessage(p)
 		if err != nil {
 			log.Println(err.Error())
-			return
+			continue
+		}
+		if len(messageStruct.Content) == 0 {
+			log.Println("Core消息内容为空")
+			continue
 		}
 		if messageStruct.Content[0].Type == "log_INFO" {
 			log.Println(messageStruct.Content)
@@ -59,23 +60,40 @@ func ReadAndSendMessage(conn *websocket.Conn) {
 				}
 				switch messageStruct.Content[0].Type {
 				case "text":
+					data, ok := messageStruct.Content[0].Data.(string)
+					if !ok {
+						log.Println("Core文本消息格式错误")
+						return false
+					}
 					if messageStruct.TargetType == "group" {
-						Ctx.SendGroupMessage(parseInt, message.Text(messageStruct.Content[0].Data))
+						Ctx.SendGroupMessage(parseInt, message.Text(data))
 					} else {
-						Ctx.SendPrivateMessage(parseInt, message.Text(messageStruct.Content[0].Data))
+						Ctx.SendPrivateMessage(parseInt, message.Text(data))
 					}
 				case "image":
+					data, ok := messageStruct.Content[0].Data.(string)
+					if !ok {
+						log.Println("Core图片消息格式错误")
+						return false
+					}
 					if messageStruct.TargetType == "group" {
-						Ctx.SendGroupMessage(parseInt, message.Image(messageStruct.Content[0].Data.(string)))
+						Ctx.SendGroupMessage(parseInt, message.Image(data))
 					} else {
-						Ctx.SendPrivateMessage(parseInt, message.Image(messageStruct.Content[0].Data.(string)))
+						Ctx.SendPrivateMessage(parseInt, message.Image(data))
 					}
 				case "node":
-					if messageStruct.TargetType == "group" {
-						Ctx.SendGroupForwardMessage(parseInt, fakeforwardnodemessage(messageStruct.Content[0].Data.([]interface{})))
-					} else {
-						Ctx.SendPrivateForwardMessage(parseInt, fakeforwardnodemessage(messageStruct.Content[0].Data.([]interface{})))
+					data, ok := messageStruct.Content[0].Data.([]interface{})
+					if !ok {
+						log.Println("Core合并转发消息格式错误")
+						return false
 					}
+					if messageStruct.TargetType == "group" {
+						Ctx.SendGroupForwardMessage(parseInt, fakeforwardnodemessage(data))
+					} else {
+						Ctx.SendPrivateForwardMessage(parseInt, fakeforwardnodemessage(data))
+					}
+				default:
+					log.Println("不支持的Core消息类型:", messageStruct.Content[0].Type)
 				}
 				return true
 			})
@@ -89,12 +107,19 @@ func ReadAndSendMessage(conn *websocket.Conn) {
 func fakeforwardnodemessage(parsedata []interface{}) message.Message {
 	msg := make(message.Message, len(parsedata))
 	for i, v := range parsedata {
-		m := v.(map[string]interface{})
+		m, ok := v.(map[string]interface{})
+		if !ok {
+			continue
+		}
 		switch m["type"] {
 		case "text":
 			msg[i] = message.CustomNode("GSUID", 2854196310, m["data"])
 		case "image":
-			msg[i] = message.CustomNode("GSUID", 2854196310, message.Message{message.Image(m["data"].(string))})
+			data, ok := m["data"].(string)
+			if !ok {
+				continue
+			}
+			msg[i] = message.CustomNode("GSUID", 2854196310, message.Message{message.Image(data)})
 		}
 	}
 	return msg

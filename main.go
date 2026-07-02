@@ -1,48 +1,46 @@
 package main
 
 import (
-	"fmt"
-	"github.com/gorilla/websocket"
-	zero "github.com/wdvxdr1123/ZeroBot"
 	"log"
 	"os"
-	"time"
-)
 
-var ConnChan = make(chan *websocket.Conn, 1)
+	zero "github.com/wdvxdr1123/ZeroBot"
+)
 
 var Config BotConfig
 
 func init() {
-	Config, _ = GetBotConfig()
+	var err error
+	Config, err = GetBotConfig()
+	if err != nil {
+		log.Println("读取配置失败:", err.Error())
+		os.Exit(1)
+	}
 }
 
 func main() {
 
 	log.SetFlags(log.Llongfile | log.Lmicroseconds | log.Ldate)
-	conn, ConnErr := ConnectCore(Config.CoreUrl)
-	if ConnErr != nil {
-		log.Println("Core连接失败", ConnErr.Error())
-		os.Exit(404)
-	} else {
-		log.Println("Core连接成功")
-	}
-	defer func(conn *websocket.Conn) {
-		err := conn.Close()
-		if err != nil {
-			return
+	coreClient := NewCoreClient(Config.CoreUrl)
+	go coreClient.WaitUntilConnected()
+	go coreClient.RunSendWorker()
+	defer func() {
+		if err := coreClient.Close(); err != nil {
+			log.Println("关闭Core连接失败:", err.Error())
 		}
-	}(conn)
+	}()
 
 	//Bot事务处理端
 	zero.OnMessage().
 		Handle(func(ctx *zero.Ctx) {
-		ReSend:
-			SendErr := SendWsMessage(MakeSendCoreMessage(ctx), conn)
-			if SendErr != nil {
-				conn = <-ConnChan
-				log.Println(SendErr.Error())
-				goto ReSend
+			sendMessage, err := MakeSendCoreMessage(ctx)
+			if err != nil {
+				log.Println("构造Core消息失败:", err.Error())
+				return
+			}
+
+			if err := coreClient.Enqueue(sendMessage); err != nil {
+				log.Println("Core消息入队失败:", err.Error())
 				//ctx.SendChain(message.Text("发送数据到Core服务器错误"))
 			}
 		})
@@ -58,21 +56,5 @@ func main() {
 			IsPositiveConnections(Config.ConnectGoIsClient, Config),
 		},
 	})
-	ReadAndSendMessage(conn)
-}
-
-func ReConnectCore() *websocket.Conn {
-	for {
-		log.Println("连接断开")
-		log.Println("五秒后尝试重连")
-		time.Sleep(time.Second * 2)
-		conn, err := ConnectCore(Config.CoreUrl)
-		if err != nil {
-			log.Println("连接失败:", err.Error())
-		} else {
-			ConnChan <- conn
-			fmt.Println("--------重连成功----------")
-			return conn
-		}
-	}
+	ReadAndSendMessage(coreClient)
 }

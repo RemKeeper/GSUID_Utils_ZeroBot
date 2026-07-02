@@ -3,9 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+
 	zero "github.com/wdvxdr1123/ZeroBot"
 	"github.com/wdvxdr1123/ZeroBot/driver"
-	"os"
 )
 
 func GetBotConfig() (BotConfig, error) {
@@ -24,7 +25,7 @@ func GetBotConfig() (BotConfig, error) {
 
 func CreateConfigFile() {
 	Config := BotConfig{
-		CoreUrl:             "ws://127.0.0.1:8765/zerobot",
+		CoreUrl:             "ws://127.0.0.1:8765/ws/zerobot",
 		CommandPrefix:       "",
 		SuperUsers:          []int64{123456789, 114514191},
 		ConnectGoIsClient:   true,
@@ -41,7 +42,7 @@ func CreateConfigFile() {
 		fmt.Println("文件创建失败，请检查权限")
 		return
 	}
-	fmt.Println("文件创建成功，清修改BotConfig.json后重启")
+	fmt.Println("文件创建成功，请修改BotConfig.json后重启")
 	os.Exit(0)
 }
 
