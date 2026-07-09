@@ -102,7 +102,7 @@ func (c *CoreClient) sendNow(message []byte) error {
 
 		if err := SendWsMessage(message, conn); err != nil {
 			log.Println("发送数据到Core失败，准备重连:", err.Error())
-			if reconnErr := c.Reconnect(); reconnErr != nil {
+			if reconnErr := c.reconnect(conn); reconnErr != nil {
 				return reconnErr
 			}
 			continue
@@ -124,7 +124,7 @@ func (c *CoreClient) ReadMessage() ([]byte, error) {
 		_, payload, err := conn.ReadMessage()
 		if err != nil {
 			log.Println("读取Core消息失败，准备重连:", err.Error())
-			if reconnErr := c.Reconnect(); reconnErr != nil {
+			if reconnErr := c.reconnect(conn); reconnErr != nil {
 				return nil, reconnErr
 			}
 			continue
@@ -134,10 +134,21 @@ func (c *CoreClient) ReadMessage() ([]byte, error) {
 }
 
 func (c *CoreClient) Reconnect() error {
+	return c.reconnect(nil)
+}
+
+func (c *CoreClient) reconnect(failedConn *websocket.Conn) error {
 	c.reconnMu.Lock()
 	defer c.reconnMu.Unlock()
 
-	c.closeCurrentConn()
+	if failedConn != nil {
+		if !c.closeConnIfCurrent(failedConn) {
+			return nil
+		}
+	} else {
+		c.closeCurrentConn()
+	}
+
 	retryWait := coreMinRetryWait
 	for {
 		select {
@@ -224,6 +235,20 @@ func (c *CoreClient) closeCurrentConn() {
 	}
 }
 
+func (c *CoreClient) closeConnIfCurrent(conn *websocket.Conn) bool {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+
+	if c.conn != conn {
+		return false
+	}
+	if err := c.conn.Close(); err != nil {
+		log.Println("关闭Core连接失败:", err.Error())
+	}
+	c.conn = nil
+	return true
+}
+
 func (c *CoreClient) keepAlive(conn *websocket.Conn) {
 	ticker := time.NewTicker(corePingPeriod)
 	defer ticker.Stop()
@@ -244,7 +269,7 @@ func (c *CoreClient) keepAlive(conn *websocket.Conn) {
 
 			if err != nil {
 				log.Println("Core心跳发送失败，准备重连:", err.Error())
-				if reconnErr := c.Reconnect(); reconnErr != nil {
+				if reconnErr := c.reconnect(conn); reconnErr != nil {
 					log.Println(reconnErr.Error())
 				}
 				return
