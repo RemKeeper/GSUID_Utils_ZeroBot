@@ -4,123 +4,177 @@ import (
 	"encoding/json"
 	"log"
 	"strconv"
-	"strings"
 
+	"github.com/tidwall/gjson"
 	zero "github.com/wdvxdr1123/ZeroBot"
 	"github.com/wdvxdr1123/ZeroBot/message"
 )
 
 func MakeSendCoreMessage(ctx *zero.Ctx) ([]byte, error) {
-	MessageReport := MessageReceive{
-		Bot_id:      "zerobot",
-		Bot_self_id: ctx.GetLoginInfo().Get("user_id").Raw,
-		Msg_id:      strconv.FormatInt(message.NewMessageIDFromInteger(ctx.Event.MessageID.(int64)).ID(), 10),
+	if ctx == nil || ctx.Event == nil {
+		return nil, nil
+	}
+	content := convertOneBotMessage(rawEventMessage(ctx))
+	if len(content) == 0 {
+		return nil, nil
+	}
+	report := MessageReceive{
+		Bot_id:      coreBotID,
+		Bot_self_id: selfID(ctx),
+		Msg_id:      eventMessageID(ctx),
 		User_type:   CheckMessageType(ctx),
 		Group_id:    GroupIsExit(strconv.FormatInt(ctx.Event.GroupID, 10)),
 		User_id:     strconv.FormatInt(ctx.Event.UserID, 10),
+		Sender:      eventSender(ctx),
 		User_pm:     CheckUserPermission(ctx),
-		Content: []Message{
-			{
-				Type: "text",
-				Data: strings.Replace(ctx.MessageString(), "&amp;", "&", -1),
-			},
-		},
+		Content:     content,
 	}
-	marshal, err := json.Marshal(MessageReport)
+	encoded, err := json.Marshal(report)
 	if err != nil {
 		return nil, err
 	}
-	return marshal, nil
+	return encoded, nil
 }
 
 func ReadAndSendMessage(coreClient *CoreClient) {
 	for {
-		p, err := coreClient.ReadMessage()
+		payload, err := coreClient.ReadMessage()
 		if err != nil {
 			log.Println(err.Error())
 			continue
 		}
-		messageStruct, err := ParseCoreMessage(p)
+		incoming, err := ParseCoreMessage(payload)
 		if err != nil {
 			log.Println(err.Error())
 			continue
 		}
-		if len(messageStruct.Content) == 0 {
-			log.Println("Core消息内容为空")
-			continue
-		}
-		if messageStruct.Content[0].Type == "log_INFO" {
-			log.Println(messageStruct.Content)
-		} else {
-			zero.RangeBot(func(id int64, Ctx *zero.Ctx) bool {
-				parseInt, err := strconv.ParseInt(messageStruct.TargetId, 10, 64)
-				if err != nil {
-					log.Println(err.Error())
-					return false
-				}
-				switch messageStruct.Content[0].Type {
-				case "text":
-					data, ok := messageStruct.Content[0].Data.(string)
-					if !ok {
-						log.Println("Core文本消息格式错误")
-						return false
-					}
-					if messageStruct.TargetType == "group" {
-						Ctx.SendGroupMessage(parseInt, message.Text(data))
-					} else {
-						Ctx.SendPrivateMessage(parseInt, message.Text(data))
-					}
-				case "image":
-					data, ok := messageStruct.Content[0].Data.(string)
-					if !ok {
-						log.Println("Core图片消息格式错误")
-						return false
-					}
-					if messageStruct.TargetType == "group" {
-						Ctx.SendGroupMessage(parseInt, message.Image(data))
-					} else {
-						Ctx.SendPrivateMessage(parseInt, message.Image(data))
-					}
-				case "node":
-					data, ok := messageStruct.Content[0].Data.([]interface{})
-					if !ok {
-						log.Println("Core合并转发消息格式错误")
-						return false
-					}
-					if messageStruct.TargetType == "group" {
-						Ctx.SendGroupForwardMessage(parseInt, fakeforwardnodemessage(data))
-					} else {
-						Ctx.SendPrivateForwardMessage(parseInt, fakeforwardnodemessage(data))
-					}
-				default:
-					log.Println("不支持的Core消息类型:", messageStruct.Content[0].Type)
-				}
-				return true
-			})
-		}
-
+		deliverCoreMessage(coreClient, incoming)
 	}
 }
 
-// 此处代码由 @Jiang-Red 编写，感谢江林大佬
-// https://github.com/Jiang-Red
-func fakeforwardnodemessage(parsedata []interface{}) message.Message {
-	msg := make(message.Message, len(parsedata))
-	for i, v := range parsedata {
-		m, ok := v.(map[string]interface{})
-		if !ok {
-			continue
+func deliverCoreMessage(coreClient *CoreClient, incoming CoreReceiveMessage) {
+	if !isOwnPlatform(incoming.BotId) {
+		log.Printf("忽略发往其他平台的Core消息, bot_id=%s", incoming.BotId)
+		return
+	}
+	if len(incoming.Content) == 0 {
+		log.Println("Core消息内容为空")
+		return
+	}
+	steps := buildOutbound(incoming.Content)
+	if len(steps) == 0 {
+		acknowledge(coreClient, incoming, incoming.BotSelfId, nil)
+		return
+	}
+	if onlyLogs(steps) {
+		writeCoreLogs(steps)
+		return
+	}
+
+	targetID, targetErr := strconv.ParseInt(incoming.TargetId, 10, 64)
+	if needsChatTarget(steps) && targetErr != nil {
+		log.Println("Core目标ID无效:", incoming.TargetId)
+		acknowledge(coreClient, incoming, incoming.BotSelfId, nil)
+		return
+	}
+
+	wantSelf := incoming.BotSelfId
+	if wantSelf == "0" {
+		wantSelf = ""
+	}
+	matched := false
+	zero.RangeBot(func(id int64, ctx *zero.Ctx) bool {
+		if wantSelf != "" && strconv.FormatInt(id, 10) != wantSelf {
+			return true
 		}
-		switch m["type"] {
-		case "text":
-			msg[i] = message.CustomNode("GSUID", 2854196310, m["data"])
-		case "image":
-			data, ok := m["data"].(string)
-			if !ok {
-				continue
-			}
-			msg[i] = message.CustomNode("GSUID", 2854196310, message.Message{message.Image(data)})
+		matched = true
+		ids := applyOutboundSteps(ctx, incoming.TargetType, targetID, steps)
+		acknowledge(coreClient, incoming, strconv.FormatInt(id, 10), ids)
+		return false
+	})
+	if !matched {
+		log.Printf("没有匹配的OneBot连接, bot_self_id=%s", incoming.BotSelfId)
+		acknowledge(coreClient, incoming, incoming.BotSelfId, nil)
+	}
+}
+
+func acknowledge(coreClient *CoreClient, incoming CoreReceiveMessage, botSelfID string, ids []string) {
+	if incoming.Echo == "" || coreClient == nil {
+		return
+	}
+	if err := coreClient.sendRecallReceipt(botSelfID, incoming.Echo, ids); err != nil {
+		log.Println("Core回执入队失败:", err.Error())
+	}
+}
+
+func needsChatTarget(steps []outboundStep) bool {
+	for _, step := range steps {
+		if step.Kind == "message" || step.Kind == "forward" {
+			return true
 		}
 	}
-	return msg
+	return false
+}
+
+func writeCoreLogs(steps []outboundStep) {
+	for _, step := range steps {
+		if step.Kind == "log" {
+			log.Printf("Core %s: %s", step.LogLevel, step.LogText)
+		}
+	}
+}
+
+func applyOutboundSteps(ctx *zero.Ctx, targetType string, targetID int64, steps []outboundStep) []string {
+	ids := make([]string, 0, len(steps))
+	for _, step := range steps {
+		switch step.Kind {
+		case "log":
+			log.Printf("Core %s: %s", step.LogLevel, step.LogText)
+		case "delete":
+			if step.MsgID == "" {
+				log.Println("Core撤回消息缺少message_id")
+				continue
+			}
+			ctx.DeleteMessage(messageIDParam(step.MsgID))
+		case "ban":
+			if step.GroupID == 0 || step.UserID == 0 {
+				log.Println("Core禁言参数不完整")
+				continue
+			}
+			ctx.SetGroupBan(step.GroupID, step.UserID, step.Duration)
+		case "message":
+			if id := sendChat(ctx, targetType, targetID, step.Message); id != 0 {
+				ids = append(ids, strconv.FormatInt(id, 10))
+			}
+		case "forward":
+			if id := sendForward(ctx, targetType, targetID, step.Message); id != "" {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+func sendChat(ctx *zero.Ctx, targetType string, targetID int64, msg message.Message) int64 {
+	msg = dropDirectAt(targetType, msg)
+	if len(msg) == 0 || targetID == 0 {
+		return 0
+	}
+	if targetType == "group" {
+		return ctx.SendGroupMessage(targetID, msg)
+	}
+	return ctx.SendPrivateMessage(targetID, msg)
+}
+
+func sendForward(ctx *zero.Ctx, targetType string, targetID int64, msg message.Message) string {
+	if len(msg) == 0 || targetID == 0 {
+		return ""
+	}
+	var result gjson.Result
+	if targetType == "group" {
+		result = ctx.SendGroupForwardMessage(targetID, msg)
+	} else {
+		result = ctx.SendPrivateForwardMessage(targetID, msg)
+	}
+	return forwardMessageID(result)
 }

@@ -27,7 +27,12 @@ func ConnectCore(CoreUrl string) (*websocket.Conn, error) {
 }
 
 func SendWsMessage(SendMessage []byte, Conn *websocket.Conn) error {
-	return Conn.WriteMessage(websocket.BinaryMessage, SendMessage)
+	if err := Conn.SetWriteDeadline(time.Now().Add(coreWriteWait)); err != nil {
+		return err
+	}
+	err := Conn.WriteMessage(websocket.BinaryMessage, SendMessage)
+	_ = Conn.SetWriteDeadline(time.Time{})
+	return err
 }
 
 type CoreClient struct {
@@ -265,6 +270,7 @@ func (c *CoreClient) keepAlive(conn *websocket.Conn) {
 			c.writeMu.Lock()
 			_ = conn.SetWriteDeadline(time.Now().Add(coreWriteWait))
 			err := conn.WriteMessage(websocket.PingMessage, nil)
+			_ = conn.SetWriteDeadline(time.Time{})
 			c.writeMu.Unlock()
 
 			if err != nil {

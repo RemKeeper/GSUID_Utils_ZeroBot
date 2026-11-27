@@ -38,6 +38,9 @@ func main() {
 				log.Println("构造Core消息失败:", err.Error())
 				return
 			}
+			if len(sendMessage) == 0 {
+				return
+			}
 
 			if err := coreClient.Enqueue(sendMessage); err != nil {
 				log.Println("Core消息入队失败:", err.Error())
